@@ -13,6 +13,7 @@ const NullLanguageMode = require('./null-language-mode')
 const Marker = require('./marker')
 const MarkerLayer = require('./marker-layer')
 const DisplayLayer = require('./display-layer')
+const TextSnapshot = require('./text-snapshot')
 const {spliceArray, newlineRegex, patchFromChanges, normalizePatchChanges, extentForText, debounce} = require('./helpers')
 const {traverse, traversal} = require('./point-helpers')
 const Grim = require('grim')
@@ -99,6 +100,10 @@ class TextBuffer {
     this.nextMarkerId = 1
     this.outstandingSaveCount = 0
     this.loadCount = 0
+    this.changeCount = 0
+    this.liveTextSnapshots = new Map() // WeakRef<TextSnapshot> → SharedTextSnapshot
+    this.textSnapshotRegistry = null
+    this.currentSharedTextSnapshot = null
     this.cachedHasAstral = null
     this._emittedWillChangeEvent = false
 
@@ -750,6 +755,72 @@ class TextBuffer {
     return this.buffer.getTextInRange(Range.fromObject(range))
   }
 
+  // Public: Create a read-only snapshot of the buffer's current text. It keeps
+  // returning that text no matter how the buffer changes afterward. No text is
+  // copied, and multiple snapshots created while the buffer is unchanged share
+  // their underlying storage.
+  //
+  // You must call {TextSnapshot::destroy} when you're done with it. Until
+  // then, the buffer can't discard the old text the snapshot needs (which,
+  // after a save, can mean a whole extra copy of the file) and its reads get
+  // slightly slower. Destroying the buffer also destroys its snapshots. A
+  // snapshot that is garbage-collected without being destroyed is eventually
+  // released, but don't rely on that: collection may not happen for a long
+  // time.
+  //
+  // Returns a {TextSnapshot}. Throws if the buffer has been destroyed.
+  createTextSnapshot () {
+    if (this.destroyed) throw new Error('Cannot snapshot a destroyed buffer')
+    let shared = this.currentSharedTextSnapshot
+    // Native snapshots know whether the buffer has changed since they were
+    // taken, so we needn't rely on every mutation path updating `changeCount`.
+    if (!shared || !shared.nativeSnapshot.isCurrent()) {
+      shared = new TextSnapshot.SharedTextSnapshot(
+        this.buffer.getSnapshot(),
+        this.changeCount
+      )
+      this.currentSharedTextSnapshot = shared
+    }
+    const snapshot = new TextSnapshot(this, shared)
+    // Hold snapshots weakly so that one dropped without being destroyed can
+    // still be collected; the registry then releases its share.
+    const ref = new WeakRef(snapshot)
+    snapshot.weakRef = ref
+    this.liveTextSnapshots.set(ref, shared)
+    if (!this.textSnapshotRegistry) {
+      this.textSnapshotRegistry = new FinalizationRegistry(
+        (ref) => this.releaseTextSnapshotRef(ref)
+      )
+    }
+    this.textSnapshotRegistry.register(snapshot, ref, snapshot)
+    return snapshot
+  }
+
+  // Public: Get the number of snapshots created with {::createTextSnapshot}
+  // that have not yet been destroyed or released after garbage collection.
+  //
+  // Returns a {Number}.
+  getTextSnapshotCount () {
+    return this.liveTextSnapshots.size
+  }
+
+  textSnapshotDidDestroy (snapshot) {
+    this.textSnapshotRegistry.unregister(snapshot)
+    this.releaseTextSnapshotRef(snapshot.weakRef)
+  }
+
+  // Release one handle's share of its native snapshot, whether the handle was
+  // destroyed, collected, or outlived by its buffer. Does nothing if the
+  // handle was already released.
+  releaseTextSnapshotRef (ref) {
+    const shared = this.liveTextSnapshots.get(ref)
+    if (!shared) return
+    this.liveTextSnapshots.delete(ref)
+    if (shared.release() && this.currentSharedTextSnapshot === shared) {
+      this.currentSharedTextSnapshot = null
+    }
+  }
+
   // Public: Get the text of all lines in the buffer, without their line endings.
   //
   // Returns an {Array} of {String}s.
@@ -1015,6 +1086,7 @@ class TextBuffer {
 
     this.emitWillChangeEvent()
     this.buffer.setTextInRange(oldRange, newText)
+    this.changeCount++
 
     if (this.retainsUnmodifiedTraitAfterDeletion) {
       // This buffer is in the "deleted" state but _not_ the "modified" state.
@@ -2259,6 +2331,7 @@ class TextBuffer {
             })
             this.emitter.emit('will-reload')
             this.emitWillChangeEvent()
+            this.changeCount++
           }
         }
       )
@@ -2322,6 +2395,7 @@ class TextBuffer {
           checkpoint = this.historyProvider.createCheckpoint({markers: this.createMarkerSnapshot(), isBarrier: true})
           this.emitter.emit('will-reload')
           this.emitWillChangeEvent()
+          this.changeCount++
         } else if (options && options.discardChanges) {
           this.emitter.emit('will-reload')
         }
@@ -2424,6 +2498,21 @@ class TextBuffer {
       const markerLayer = this.markerLayers[id]
       markerLayer.destroy()
     }
+
+    // Destroy the language mode first so it can cancel any parse in progress
+    // before that parse's snapshot goes away. Destroy snapshots before
+    // resetting so the native buffer can discard its layers immediately.
+    if (typeof this.languageMode.destroy === 'function') this.languageMode.destroy()
+    for (const ref of Array.from(this.liveTextSnapshots.keys())) {
+      const snapshot = ref.deref()
+      if (snapshot) {
+        snapshot.destroy()
+      } else {
+        // Collected, but not yet finalized; release it now.
+        this.releaseTextSnapshotRef(ref)
+      }
+    }
+
     if (this.outstandingSaveCount === 0) {
       this.buffer.reset('')
     } else {
@@ -2437,7 +2526,6 @@ class TextBuffer {
 
     this.cachedText = null
     if (typeof this.historyProvider.clear === 'function') this.historyProvider.clear()
-    if (typeof this.languageMode.destroy === 'function') this.languageMode.destroy()
   }
 
   isAlive () { return !this.destroyed }

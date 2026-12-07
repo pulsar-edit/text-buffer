@@ -1447,6 +1447,205 @@ three\
     });
   });
 
+  describe("::createTextSnapshot()", function() {
+    const originalText = "hello\nworld\r\nhow are you doing?";
+
+    beforeEach(function() {
+      buffer = new TextBuffer({text: originalText});
+    });
+
+    it("reads the text as it was when the snapshot was created", function() {
+      const snapshot = buffer.createTextSnapshot();
+      expect(snapshot.getTextInRange([[1, 1], [1, 4]])).toBe("orl");
+      expect(snapshot.getTextInRange(new Range(new Point(0, 3), new Point(2, 3)))).toBe("lo\nworld\r\nhow");
+      expect(snapshot.getTextInRange({start: {row: 0, column: 0}, end: {row: 0, column: 5}})).toBe("hello");
+      expect(snapshot.getText()).toBe(originalText);
+
+      buffer.setTextInRange([[0, 0], [0, 0]], "oh, ");
+      buffer.setTextInRange([[1, 2], [2, 5]], "X\nY\nZ");
+      buffer.append("\nmore");
+      expect(buffer.getText()).not.toBe(originalText);
+
+      expect(snapshot.getTextInRange([[1, 1], [1, 4]])).toBe("orl");
+      expect(snapshot.getTextInRange([[0, 3], [2, 3]])).toBe("lo\nworld\r\nhow");
+      expect(snapshot.getText()).toBe(originalText);
+
+      buffer.setText("");
+      expect(snapshot.getText()).toBe(originalText);
+      snapshot.destroy();
+    });
+
+    it("gives each of several snapshots its own version", function() {
+      const first = buffer.createTextSnapshot();
+      buffer.setTextInRange([[0, 0], [0, 5]], "howdy");
+      const second = buffer.createTextSnapshot();
+      buffer.setTextInRange([[0, 0], [0, 5]], "hiya!");
+
+      expect(first.getTextInRange([[0, 0], [0, 5]])).toBe("hello");
+      expect(second.getTextInRange([[0, 0], [0, 5]])).toBe("howdy");
+      expect(buffer.getTextInRange([[0, 0], [0, 5]])).toBe("hiya!");
+      first.destroy();
+      second.destroy();
+    });
+
+    it("clips and normalizes ranges like ::getTextInRange", function() {
+      const snapshot = buffer.createTextSnapshot();
+      expect(snapshot.getTextInRange([[-100, -100], [100, 100]])).toBe(originalText);
+      expect(snapshot.getTextInRange([[1, 4], [1, 1]])).toBe(buffer.getTextInRange([[1, 1], [1, 4]]));
+      snapshot.destroy();
+    });
+
+    it("reports the extent and line lengths of the original text", function() {
+      const snapshot = buffer.createTextSnapshot();
+      buffer.setText("short");
+
+      const extent = snapshot.getExtent();
+      expect(extent instanceof Point).toBe(true);
+      expect(extent).toEqual(new Point(2, 18));
+      expect(snapshot.getLineLengthForRow(0)).toBe(5);
+      expect(snapshot.getLineLengthForRow(1)).toBe(5);
+      expect(snapshot.getLineLengthForRow(2)).toBe(18);
+      expect(snapshot.getLineLengthForRow(3)).toBeUndefined();
+      snapshot.destroy();
+    });
+
+    it("is destroyed when the buffer is destroyed, after the language mode", function() {
+      const events = [];
+      const snapshot = buffer.createTextSnapshot();
+      buffer.setLanguageMode({
+        destroy() {
+          // The language mode can still read the snapshot while it shuts down.
+          events.push(`language mode destroyed; snapshot alive: ${!snapshot.isDestroyed()}`);
+          expect(snapshot.getTextInRange([[1, 0], [1, 5]])).toBe("world");
+        },
+        bufferDidChange() {},
+        bufferDidFinishTransaction() {},
+        onDidChangeHighlighting() { return {dispose() {}}; },
+        getLanguageId() { return null; }
+      });
+      snapshot.onDidDestroy(() => events.push("snapshot destroyed"));
+
+      buffer.destroy();
+      expect(events).toEqual([
+        "language mode destroyed; snapshot alive: true",
+        "snapshot destroyed"
+      ]);
+      expect(snapshot.isDestroyed()).toBe(true);
+      expect(buffer.getTextSnapshotCount()).toBe(0);
+      expect(() => snapshot.getText()).toThrow();
+      expect(() => buffer.createTextSnapshot()).toThrow();
+    });
+
+    it("does not share a snapshot taken before the buffer's first load", async function() {
+      const filePath = temp.openSync('atom').path;
+      fs.writeFileSync(filePath, "from disk");
+      buffer = new TextBuffer();
+      buffer.setPath(filePath);
+
+      const before = buffer.createTextSnapshot();
+      await buffer.load({internal: true});
+      const after = buffer.createTextSnapshot();
+
+      expect(buffer.getText()).toBe("from disk");
+      expect(before.getText()).toBe("");
+      expect(after.getText()).toBe("from disk");
+      before.destroy();
+      after.destroy();
+    });
+
+    it("releases a snapshot that is garbage-collected without being destroyed", async function() {
+      require('v8').setFlagsFromString('--expose-gc');
+      const gc = require('vm').runInNewContext('gc');
+      spyOn(buffer.buffer, 'getSnapshot').and.callThrough();
+
+      // Create the snapshot in a separate function so no reference survives.
+      (() => { buffer.createTextSnapshot(); })();
+      expect(buffer.getTextSnapshotCount()).toBe(1);
+
+      // Finalization callbacks run in a later task, after collection.
+      for (let i = 0; i < 20 && buffer.getTextSnapshotCount() > 0; i++) {
+        gc();
+        await new Promise(resolve => setImmediate(resolve));
+      }
+      expect(buffer.getTextSnapshotCount()).toBe(0);
+
+      // The native snapshot was released, so a new one is taken even though
+      // the buffer hasn't changed.
+      const snapshot = buffer.createTextSnapshot();
+      expect(buffer.buffer.getSnapshot.calls.count()).toBe(2);
+      expect(snapshot.getText()).toBe(originalText);
+      snapshot.destroy();
+    });
+
+    it("notifies onDidDestroy observers once", function() {
+      const snapshot = buffer.createTextSnapshot();
+      const callback = jasmine.createSpy('onDidDestroy');
+      snapshot.onDidDestroy(callback);
+      snapshot.destroy();
+      snapshot.destroy();
+      expect(callback.calls.count()).toBe(1);
+    });
+
+    it("shares native snapshots between handles created at the same version", function() {
+      spyOn(buffer.buffer, 'getSnapshot').and.callThrough();
+
+      const first = buffer.createTextSnapshot();
+      const second = buffer.createTextSnapshot();
+      expect(buffer.buffer.getSnapshot.calls.count()).toBe(1);
+      expect(buffer.getTextSnapshotCount()).toBe(2);
+
+      buffer.insert([0, 0], "x");
+      const third = buffer.createTextSnapshot();
+      expect(buffer.buffer.getSnapshot.calls.count()).toBe(2);
+
+      // Destroying one handle leaves the other's reads intact.
+      first.destroy();
+      expect(() => first.getText()).toThrow();
+      expect(second.getText()).toBe(originalText);
+      expect(third.getText()).toBe("x" + originalText);
+
+      second.destroy();
+      third.destroy();
+      expect(buffer.getTextSnapshotCount()).toBe(0);
+
+      // Once every handle is gone, a new snapshot gets a new native snapshot,
+      // even at the same version.
+      const fourth = buffer.createTextSnapshot();
+      expect(buffer.buffer.getSnapshot.calls.count()).toBe(3);
+      expect(fourth.getText()).toBe("x" + originalText);
+      fourth.destroy();
+    });
+
+    it("tracks live snapshots and changes since creation", function() {
+      expect(buffer.getTextSnapshotCount()).toBe(0);
+      const first = buffer.createTextSnapshot();
+      const second = buffer.createTextSnapshot();
+      expect(buffer.getTextSnapshotCount()).toBe(2);
+
+      buffer.insert([0, 0], "a");
+      buffer.insert([0, 0], "b");
+      expect(first.getChangeCountSinceCreation()).toBe(2);
+      buffer.undo();
+      expect(first.getChangeCountSinceCreation()).toBe(3);
+
+      first.destroy();
+      first.destroy();
+      expect(buffer.getTextSnapshotCount()).toBe(1);
+      second.destroy();
+      expect(buffer.getTextSnapshotCount()).toBe(0);
+    });
+
+    it("throws when read after being destroyed", function() {
+      const snapshot = buffer.createTextSnapshot();
+      snapshot.destroy();
+      expect(snapshot.isDestroyed()).toBe(true);
+      expect(() => snapshot.getTextInRange([[0, 0], [0, 1]])).toThrow();
+      expect(() => snapshot.getText()).toThrow();
+      expect(() => snapshot.getExtent()).toThrow();
+      expect(() => snapshot.getLineLengthForRow(0)).toThrow();
+    });
+  });
+
   describe("::clipPosition(position)", function() {
     it("returns a valid position closest to the given position", function() {
       buffer = new TextBuffer({text: "hello\nworld\r\nhow are you doing?"});

@@ -755,6 +755,28 @@ class TextBuffer {
     return this.buffer.getTextInRange(Range.fromObject(range))
   }
 
+  // Public: Get text by character index rather than by position.
+  //
+  // Indexes and lengths count UTF-16 code units, and `\r\n` is two of them.
+  // The read starts exactly at `index`, even if that falls between the `\r`
+  // and `\n` of a line ending; in that case the result begins with `\n`.
+  //
+  // By design, a read whose end would fall between a `\r` and `\n` is extended
+  // to include the `\n`, so the result can be one character longer than
+  // `length`. Callers reading sequentially should advance by the length of
+  // the returned string, not by `length`.
+  //
+  // An `index` past the end of the buffer returns an empty string; a negative
+  // one is clipped to 0.
+  //
+  // * `index` A {Number} indicating the character index to start at.
+  // * `length` A {Number} indicating how many characters to read.
+  //
+  // Returns a {String}.
+  getTextFromCharacterIndex (index, length) {
+    return this.buffer.getTextFromCharacterIndex(index, length)
+  }
+
   // Public: Create a read-only snapshot of the buffer's current text. It keeps
   // returning that text no matter how the buffer changes afterward. No text is
   // copied, and multiple snapshots created while the buffer is unchanged share

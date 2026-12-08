@@ -1447,6 +1447,45 @@ three\
     });
   });
 
+  describe("::getTextFromCharacterIndex(index, length)", function() {
+    beforeEach(function() {
+      buffer = new TextBuffer({text: "ab\r\ncd\nef"});
+    });
+
+    it("returns text starting at a character index", function() {
+      expect(buffer.getTextFromCharacterIndex(0, 2)).toBe("ab");
+      expect(buffer.getTextFromCharacterIndex(2, 3)).toBe("\r\nc");
+      expect(buffer.getTextFromCharacterIndex(4, 4)).toBe("cd\ne");
+      expect(buffer.getTextFromCharacterIndex(0, 0)).toBe("");
+    });
+
+    it("starts exactly at the index, even between \\r and \\n", function() {
+      expect(buffer.getTextFromCharacterIndex(3, 2)).toBe("\nc");
+    });
+
+    it("extends a read that would end between \\r and \\n to include the \\n", function() {
+      expect(buffer.getTextFromCharacterIndex(0, 3)).toBe("ab\r\n");
+      expect(buffer.getTextFromCharacterIndex(1, 2)).toBe("b\r\n");
+    });
+
+    it("clips out-of-bounds indexes and lengths", function() {
+      expect(buffer.getTextFromCharacterIndex(8, 100)).toBe("f");
+      expect(buffer.getTextFromCharacterIndex(100, 5)).toBe("");
+      expect(buffer.getTextFromCharacterIndex(-1, 2)).toBe("ab");
+    });
+
+    it("reproduces the whole text when reading sequentially by returned length", function() {
+      buffer.setText("one\r\ntwo\r\nthree\nfour\r\n");
+      let result = "";
+      let index = 0;
+      // A chunk size of 4 makes some reads end between \r and \n.
+      for (let chunk; (chunk = buffer.getTextFromCharacterIndex(index, 4)).length > 0; index += chunk.length) {
+        result += chunk;
+      }
+      expect(result).toBe(buffer.getText());
+    });
+  });
+
   describe("::createTextSnapshot()", function() {
     const originalText = "hello\nworld\r\nhow are you doing?";
 
@@ -1635,10 +1674,25 @@ three\
       expect(buffer.getTextSnapshotCount()).toBe(0);
     });
 
+    it("reads by character index from the original text", function() {
+      const snapshot = buffer.createTextSnapshot();
+      // originalText is "hello\nworld\r\nhow are you doing?"
+      expect(snapshot.getTextFromCharacterIndex(6, 5)).toBe("world");
+
+      buffer.setTextInRange([[0, 0], [0, 0]], "oh, ");
+      buffer.setTextInRange([[1, 0], [1, 5]], "there");
+      expect(snapshot.getTextFromCharacterIndex(6, 5)).toBe("world");
+      expect(snapshot.getTextFromCharacterIndex(12, 3)).toBe("\nho");
+      // Ends between \r and \n, so the \n is included.
+      expect(snapshot.getTextFromCharacterIndex(9, 3)).toBe("ld\r\n");
+      snapshot.destroy();
+    });
+
     it("throws when read after being destroyed", function() {
       const snapshot = buffer.createTextSnapshot();
       snapshot.destroy();
       expect(snapshot.isDestroyed()).toBe(true);
+      expect(() => snapshot.getTextFromCharacterIndex(0, 1)).toThrow();
       expect(() => snapshot.getTextInRange([[0, 0], [0, 1]])).toThrow();
       expect(() => snapshot.getText()).toThrow();
       expect(() => snapshot.getExtent()).toThrow();

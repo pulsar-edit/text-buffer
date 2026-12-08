@@ -59,6 +59,21 @@ class TextSnapshot {
     return this.getNativeSnapshot().getTextInRange(Range.fromObject(range))
   }
 
+  // Public: Get text by character index rather than by position, as it was
+  // when the snapshot was created. Behaves like
+  // {TextBuffer::getTextFromCharacterIndex}: indexes count UTF-16 code units,
+  // the read starts exactly at `index` (even between a `\r` and `\n`), and a
+  // read whose end would fall between a `\r` and `\n` is extended to include
+  // the `\n`, so the result can be one character longer than `length`.
+  //
+  // * `index` A {Number} indicating the character index to start at.
+  // * `length` A {Number} indicating how many characters to read.
+  //
+  // Returns a {String}. Throws if the snapshot has been destroyed.
+  getTextFromCharacterIndex (index, length) {
+    return this.getNativeSnapshot().getTextFromCharacterIndex(index, length)
+  }
+
   // Public: Get the entire text of the snapshot.
   //
   // Returns a {String}. Throws if the snapshot has been destroyed.

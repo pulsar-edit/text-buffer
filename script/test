@@ -41,5 +41,8 @@ normalizeCommand = (command) => {
 if (argv.interactive) {
   childProcess.spawnSync(normalizeCommand('./node_modules/.bin/electron'), ['spec/support/runner', 'spec/**/*-spec.*'], {stdio: 'inherit', cwd: path.join(__dirname, '..')})
 } else {
-  process.exit(childProcess.spawnSync(normalizeCommand('./node_modules/.bin/jasmine'), ['--stop-on-failure=true'], {stdio: 'inherit'}).status)
+  const result = childProcess.spawnSync(normalizeCommand('./node_modules/.bin/jasmine'), ['--stop-on-failure=true'], {stdio: 'inherit'})
+  // `status` is null when jasmine is killed by a signal (e.g., a segfault in
+  // native code); treat that as a failure rather than exiting with 0.
+  process.exit(result.status ?? 1)
 }

@@ -1992,6 +1992,7 @@ describe('DisplayLayer', () => {
       displayLayer.foldBufferRange([[1, 3], [2, 0]])
       const languageMode = new TestLanguageMode([])
       buffer.setLanguageMode(languageMode)
+      displayLayer.getScreenLines()
       const allChanges = []
 
       displayLayer.onDidChange((changes) => allChanges.push(...changes))
@@ -2002,6 +2003,37 @@ describe('DisplayLayer', () => {
         oldRange: Range(Point(1, 0), Point(3, 0)),
         newRange: Range(Point(1, 0), Point(3, 0))
       }])
+    })
+
+    it('does not extend the spatial index to cover a highlighting change past the indexed buffer rows', () => {
+      const buffer = new TextBuffer({text: 'a\nb\nc\nd\ne\nf\ng\nh\ni\nj'})
+      const displayLayer = buffer.addDisplayLayer()
+      const languageMode = new TestLanguageMode([])
+      buffer.setLanguageMode(languageMode)
+
+      displayLayer.populateSpatialIndexIfNeeded(3, Infinity)
+      expect(displayLayer.indexedBufferRowCount).toBe(3)
+      const idsBefore = displayLayer.getScreenLines(0, 3).map((line) => line.id)
+      const allChanges = []
+      displayLayer.onDidChange((changes) => allChanges.push(...changes))
+
+      // Entirely past the index: nothing happens.
+      languageMode.emitHighlightingChangeEvent([[5, 0], [9, 1]])
+      expect(displayLayer.indexedBufferRowCount).toBe(3)
+      expect(allChanges).toEqual([])
+      expect(displayLayer.getScreenLines(0, 3).map((line) => line.id)).toEqual(idsBefore)
+
+      // Straddling the end of the index: only the indexed part is invalidated.
+      languageMode.emitHighlightingChangeEvent([[1, 0], [9, 1]])
+      expect(displayLayer.indexedBufferRowCount).toBe(3)
+      expect(allChanges).toEqual([{
+        oldRange: Range(Point(1, 0), Point(3, 0)),
+        newRange: Range(Point(1, 0), Point(3, 0))
+      }])
+      const idsAfter = displayLayer.getScreenLines(0, 3).map((line) => line.id)
+      expect(idsAfter[0]).toBe(idsBefore[0])
+      expect(idsAfter[1]).not.toBe(idsBefore[1])
+      expect(idsAfter[2]).not.toBe(idsBefore[2])
     })
 
     it('invalidates only the screen rows that a highlighting change touches within a soft-wrapped buffer row', () => {
@@ -2852,7 +2884,12 @@ function verifyChangeEvent (displayLayer, fn) {
   const expectedTokenLines = getTokens(displayLayerCopy)
   updateTokenLines(previousTokenLines, displayLayerCopy, allChanges)
   displayLayerCopy.destroy()
-  expect(previousTokenLines).toEqual(expectedTokenLines)
+  // Screen rows past the spatial index have no screen lines yet; they'll get
+  // current highlighting when they're built, so change events needn't cover
+  // them. Compare only the indexed screen rows.
+  const indexedScreenRowCount = getComputedScreenLineCount(displayLayer)
+  expect(previousTokenLines.slice(0, indexedScreenRowCount))
+    .toEqual(expectedTokenLines.slice(0, indexedScreenRowCount))
 }
 
 function verifyText (random, displayLayer, freshDisplayLayer) {

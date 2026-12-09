@@ -146,10 +146,24 @@ class DisplayLayer {
 
   bufferDidChangeLanguageMode () {
     this.cachedScreenLines.length = 0
-    if (this.languageModeDisposable) this.languageModeDisposable.dispose()
+    this.languageModeDisposable?.dispose()
     this.languageModeDisposable = this.buffer.languageMode.onDidChangeHighlighting((bufferRange) => {
       bufferRange = this.buffer.clipRange(bufferRange)
-      this.populateSpatialIndexIfNeeded(bufferRange.end.row + 1, Infinity)
+
+      // Buffer rows past the spatial index have no screen lines yet, cached or
+      // rendered; they'll get current highlighting when they're built. So
+      // invalidate only the _indexed_ part of the range rather than forcing
+      // the index to cover the rest. On a large buffer whose index is still
+      // being built in the background, that can take most of a second.
+      const lastIndexedRow = this.indexedBufferRowCount - 1
+      if (bufferRange.start.row > lastIndexedRow) return
+      if (bufferRange.end.row > lastIndexedRow) {
+        bufferRange = Range(
+          bufferRange.start,
+          Point(lastIndexedRow, this.buffer.lineLengthForRow(lastIndexedRow))
+        )
+      }
+
       // Invalidate only the screen rows that contain part of the range, rather
       // than every screen row of the buffer rows it touches. This works around
       // folds and soft wraps without special handling:
@@ -161,8 +175,12 @@ class DisplayLayer {
       //
       // We treat the end of the range as inclusive, since a boundary exactly at
       // `bufferRange.end` may have changed.
-      const startRow = this.translateBufferPositionWithSpatialIndex(bufferRange.start, 'backward').row
-      const endRow = this.translateBufferPositionWithSpatialIndex(bufferRange.end, 'forward').row + 1
+      const startRow = this.translateBufferPositionWithSpatialIndex(
+        bufferRange.start, 'backward'
+      ).row
+      const endRow = this.translateBufferPositionWithSpatialIndex(
+        bufferRange.end, 'forward'
+      ).row + 1
       const extent = Point(endRow - startRow, 0)
       spliceArray(this.cachedScreenLines, startRow, extent.row, new Array(extent.row))
       this.didChange({
